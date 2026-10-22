@@ -144,6 +144,38 @@ tokens on :root with light/dark variants (palette validated for CVD).
 Strategist reads sometimes return bullets as objects rather than strings;
 both the dashboard (`txt`) and the Markdown sections flatten them.
 
+- **Time buckets (reception view):** the client buckets items by their own
+  `created_utc` into discrete, non-overlapping windows — This week (0–7d),
+  1–2 weeks ago (7–14d), 2–4 weeks ago (14–30d), and All · 30 days — so recent
+  talk is never conflated with old. Default is This week. The whole dashboard
+  (KPIs, charts, quotes, "Rising") scopes to the selected window. Because
+  bucketing is per-item, stale evergreen comments (e.g. old YouTube catalog
+  replies) fall outside the windows on their own — run a ~30-day pulse so the
+  older buckets have content.
+- **"What people are saying"** is the hero: a quote wall sorted by engagement,
+  with a mood sub-filter (All / Loving it / Critical / Mixed) and a recency
+  stamp per quote. **"Rising right now"** indexes each window's themes against
+  the rest of the month, so new-this-week topics (a surprise song, a new video,
+  ticket chatter) surface instead of hiding under catalog volume.
+
+## App (local web UI)
+
+`app.py` is a local-first web front end — `python3 app.py`, then open
+http://127.0.0.1:8000. Type an artist, it runs a full pulse in the background
+and renders the time-bucketed dashboard when done. Deliberately local-only:
+
+- Binds to 127.0.0.1 only; nothing is exposed to the network. Keeps the API
+  keys, the X/TikTok sessions, and the residential IP where they already work
+  (a datacenter IP makes X/TikTok scraping worse, not better).
+- Stdlib `http.server` only — no framework, no build step. One background
+  worker thread runs **one pulse at a time** (serialized so parallel requests
+  don't fight Reddit's rate limit or the single X session).
+- It shells out to `combined_report.py` with `-u` (unbuffered, so the UI's live
+  progress line updates mid-run) and the `PULSE_ARGS` window (30d by default).
+  Jobs live in memory; past runs come from `pulse_history.db` + the dashboard
+  HTML on disk. `/runs/<file>` only serves `pulse_*_dashboard.html` (path-
+  traversal guarded). Transient job logs are `.job_*.log` (gitignored).
+
 ## Conventions
 
 - Default models: `--model` (per-item scoring) is Haiku; `--brief-model`
