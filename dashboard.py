@@ -206,6 +206,11 @@ a { color: var(--pos); text-decoration: none; } a:hover { text-decoration: under
 .list .why { color: var(--ink-2); }
 .more { margin-top: 12px; }
 section.hide { display: none; }
+.sayhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 30px; }
+.sayhead h2 { margin: 0; }
+.filters.moods { margin: 0; }
+.card.rising { margin-top: 12px; }
+#secSaying .quote p { font-size: 16px; line-height: 1.5; }
 footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
 @media (max-width: 560px) { h1 { font-size: 27px; } .kpi .v { font-size: 28px; } }
 </style>
@@ -222,8 +227,20 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
   </header>
   <div class="headline" id="headline"></div>
 
+  <div class="filters" id="timewin"><span class="lbl">When</span></div>
   <div class="filters" id="filters"><span class="lbl">Platform</span></div>
   <div class="grid kpis" id="kpis"></div>
+
+  <section id="secSaying">
+    <div class="sayhead">
+      <h2>What people are saying</h2>
+      <div class="filters moods" id="moods"></div>
+    </div>
+    <p class="note" id="sayNote"></p>
+    <div class="card rising"><h3 id="risingTitle">Rising right now</h3><p class="note" id="risingNote"></p><div class="chart" id="rising"></div></div>
+    <div class="quotes" id="quotes" style="margin-top:16px"></div>
+    <button class="chip more" id="moreQuotes" type="button">Show more</button>
+  </section>
 
   <div class="grid g2" style="margin-top:16px">
     <div class="card"><h3 id="volTitle">Volume by day</h3><p class="note" id="timeNote" hidden></p><div class="chart" id="volume"></div></div>
@@ -233,11 +250,6 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
     <div class="card"><h3>What people are talking about</h3><p class="note">Top themes by number of posts</p><div class="chart" id="themes"></div></div>
     <div class="card"><h3>Sentiment mix</h3><p class="note">Share of posts, centered on neutral</p><div class="chart" id="mix"></div></div>
   </div>
-
-  <h2>Receipts</h2>
-  <p class="note">The most-engaged posts with a quotable line, for the current filter.</p>
-  <div class="quotes" id="quotes"></div>
-  <button class="chip more" id="moreQuotes" type="button">Show more</button>
 
   <section id="secFoot">
     <h2>Across platforms</h2>
@@ -491,8 +503,31 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
   // ---- data shaping ------------------------------------------------------
   const platforms = [...new Set(D.items.map((i) => i.p))].sort((a, b) =>
     D.items.filter((i) => i.p === b).length - D.items.filter((i) => i.p === a).length);
-  let current = "all", quoteLimit = 9;
-  const scoped = () => current === "all" ? D.items : D.items.filter((i) => i.p === current);
+  let current = "all", quoteLimit = 9, win = "7", mood = "all";
+  const NOW = D.meta && D.meta.generated_utc ? Date.parse(D.meta.generated_utc) / 1000 : Date.now() / 1000;
+  const DAY = 86400;
+  // Discrete, non-overlapping time buckets so recent talk is never conflated with old.
+  const WINS = [
+    { id: "7", label: "This week", lo: 0, hi: 7 },
+    { id: "14", label: "1–2 weeks ago", lo: 7, hi: 14 },
+    { id: "30", label: "2–4 weeks ago", lo: 14, hi: 30 },
+    { id: "all", label: "All · 30 days", lo: 0, hi: 30 },
+  ];
+  const winOf = (id) => WINS.find((w) => w.id === id) || WINS[3];
+  const ageDays = (it) => it.ts ? (NOW - it.ts) / DAY : 1e9;
+  const inWin = (it, id) => { const w = winOf(id || win); const a = ageDays(it); return a >= w.lo && a < w.hi; };
+  const byPlat = (it) => current === "all" || it.p === current;
+  const scoped = () => D.items.filter((i) => byPlat(i) && inWin(i));
+  const MOODS = [
+    { id: "all", label: "All" },
+    { id: "positive", label: "Loving it" },
+    { id: "negative", label: "Critical" },
+    { id: "mixed", label: "Mixed" },
+  ];
+  const moodMatch = (it) => mood === "all" ? true
+    : mood === "mixed" ? (it.l === "mixed" || it.l === "neutral") : it.l === mood;
+  const agoLabel = (it) => { if (!it.ts) return ""; const d = Math.floor((NOW - it.ts) / DAY); return d <= 0 ? "today" : d === 1 ? "1d ago" : d + "d ago"; };
+  const mult = (n) => (Math.round(n * 10) / 10).toLocaleString() + "×";
 
   // Bucket by day, week or month depending on how far back the posts go
   // (YouTube comments can span years), filling empty buckets with zero.
@@ -562,6 +597,68 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
     if (platforms.length < 2) f.style.display = "none";
   }
 
+  // Time-window chips, rebuilt each draw so counts track the platform filter.
+  function timeFilters() {
+    const host = $("timewin");
+    host.querySelectorAll(".chip").forEach((c) => c.remove());
+    WINS.forEach((w) => {
+      const n = D.items.filter((i) => byPlat(i) && inWin(i, w.id)).length;
+      const b = el("button", { class: "chip", type: "button", "aria-pressed": String(w.id === win) }, w.label + " · " + fmt(n));
+      b.onclick = () => { if (win === w.id) return; win = w.id; quoteLimit = 9; drawAll(); };
+      host.append(b);
+    });
+  }
+
+  function moodFilters() {
+    const host = $("moods");
+    MOODS.forEach((mo) => {
+      const b = el("button", { class: "chip", type: "button", "aria-pressed": String(mo.id === mood) }, mo.label);
+      b.onclick = () => { if (mood === mo.id) return; mood = mo.id; quoteLimit = 9; host.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", String(c === b))); quotes(scoped()); };
+      host.append(b);
+    });
+  }
+
+  function sayNote(items) {
+    const w = winOf(win), n = items.length;
+    const ppl = new Set(items.map((i) => i.p + "|" + i.a)).size;
+    const avg = n ? items.reduce((a, i) => a + i.s, 0) / n : 0;
+    $("sayNote").textContent = n
+      ? `${w.label} · ${fmt(n)} posts · ${fmt(ppl)} people · avg sentiment ${sgn(avg)}`
+      : `${w.label} · nothing in this window yet`;
+  }
+
+  // What's over-indexed in this window vs the rest of the month — surfaces new talk.
+  function rising(items) {
+    const host = $("rising");
+    const inSet = new Set(items);
+    const rest = D.items.filter((i) => byPlat(i) && ageDays(i) < 30 && !inSet.has(i));
+    const tally = (arr) => { const m = new Map(); let tot = 0; arr.forEach((i) => i.th.forEach((t) => { m.set(t, (m.get(t) || 0) + 1); tot++; })); return { m, tot }; };
+    const A = tally(items), B = tally(rest);
+    const rows = [];
+    for (const [t, c] of A.m) {
+      if (c < 2) continue;
+      const sw = c / (A.tot || 1), sr = (B.m.get(t) || 0) / (B.tot || 1);
+      rows.push({ t, idx: sr > 0 ? sw / sr : Infinity, n: c, isNew: sr === 0 });
+    }
+    // Only themes that are new or meaningfully up vs earlier; size bars by volume.
+    const spiking = rows.filter((r) => r.isNew || r.idx >= 1.5).sort((a, b) => b.n - a.n).slice(0, 8);
+    if (win === "all" || rest.length < 10 || !spiking.length) {
+      $("risingTitle").textContent = "Most talked about";
+      $("risingNote").textContent = "Top themes in this window";
+      const th = new Map();
+      items.forEach((i) => i.th.forEach((t) => th.set(t, (th.get(t) || 0) + 1)));
+      const plain = [...th.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
+        .map(([t, n]) => ({ label: t, value: n, tip: fmt(n) + " posts" }));
+      hbar(host, plain, { title: "Top themes", labelHead: "Theme", valueHead: "Posts" });
+      return;
+    }
+    $("risingTitle").textContent = "Rising right now";
+    $("risingNote").textContent = "New or spiking in " + winOf(win).label.toLowerCase() + " vs the rest of the month";
+    hbar(host, spiking.map((r) => ({ label: r.t, value: r.n,
+      tip: (r.isNew ? "new this window" : mult(r.idx) + " vs earlier") + " · " + fmt(r.n) + " posts" })),
+      { title: "Rising themes", labelHead: "Theme", valueHead: "Posts" });
+  }
+
   function kpis(items) {
     const n = items.length, people = new Set(items.map((i) => i.p + "|" + i.a)).size;
     const avg = n ? items.reduce((a, i) => a + i.s, 0) / n : 0;
@@ -577,17 +674,24 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
 
   function quotes(items) {
     const host = $("quotes"); host.replaceChildren();
-    const pool = items.filter((i) => i.q || i.tx).sort((a, b) => b.imp - a.imp || Math.abs(b.s) - Math.abs(a.s));
+    const pool = items.filter((i) => (i.q || i.tx) && moodMatch(i)).sort((a, b) => b.imp - a.imp || Math.abs(b.s) - Math.abs(a.s));
     const seen = new Set(), picks = [];
     for (const it of pool) { const k = (it.q || it.tx).slice(0, 80); if (seen.has(k)) continue; seen.add(k); picks.push(it); }
+    if (!picks.length) {
+      host.append(el("p", { class: "note" }, "No posts match this filter in this window."));
+      $("moreQuotes").style.display = "none";
+      return;
+    }
     picks.slice(0, quoteLimit).forEach((it) => {
       const tone = it.l === "negative" ? "var(--neg)" : it.l === "positive" ? "var(--pos)" : "var(--neutral)";
+      const ago = agoLabel(it);
       host.append(el("div", { class: "quote" },
         el("p", {}, "“" + unquote(it.q || it.tx.slice(0, 220)) + "”"),
         el("div", { class: "meta" },
           el("span", { class: "dot", style: "background:" + tone, "aria-hidden": "true" }),
           el("span", {}, it.l + " " + sgn(it.s)), el("span", { class: "tag" }, label(it.p)),
-          el("span", {}, it.a || ""), it.u ? link(it.u, "open ↗") : null)));
+          el("span", {}, it.a || ""), ago ? el("span", {}, "· " + ago) : null,
+          it.u ? link(it.u, "open ↗") : null)));
     });
     $("moreQuotes").style.display = picks.length > quoteLimit ? "" : "none";
   }
@@ -684,6 +788,9 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
   // ---- render --------------------------------------------------------------
   function drawScoped() {
     const items = scoped();
+    timeFilters();
+    sayNote(items);
+    rising(items);
     kpis(items);
     const days = byPeriod(items);
     $("volTitle").textContent = "Volume by " + unit;
@@ -697,8 +804,9 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
     items.forEach((i) => i.th.forEach((t) => { const e = th.get(t) || { n: 0, s: 0 }; e.n++; e.s += i.s; th.set(t, e); }));
     hbar($("themes"), [...th.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 10)
       .map(([t, e]) => ({ label: t, value: e.n, tip: fmt(e.n) + " posts · mood " + sgn(e.s / e.n) })), { title: "Top themes", labelHead: "Theme" });
-    const rows = current === "all" ? platforms.map((p) => mixRow(label(p), D.items.filter((i) => i.p === p))) : [mixRow(label(current), items)];
-    if (current === "all" && platforms.length > 1) rows.unshift(mixRow("All", D.items));
+    const winItems = D.items.filter((i) => inWin(i));  // all platforms, this window
+    const rows = (current === "all" ? platforms.map((p) => mixRow(label(p), winItems.filter((i) => i.p === p))) : [mixRow(label(current), items)]).filter((r) => r.n);
+    if (current === "all" && rows.length > 1) rows.unshift(mixRow("All", winItems));
     mix($("mix"), rows);
     quotes(items);
   }
@@ -710,7 +818,7 @@ footer { margin-top: 56px; color: var(--muted); font-size: 13px; }
   }
   function drawAll() { drawScoped(); drawWhole(); }
 
-  header(); filters(); footprint(); creators(); affinityReads(); sounds(); briefs(); drawAll();
+  header(); filters(); moodFilters(); footprint(); creators(); affinityReads(); sounds(); briefs(); drawAll();
   let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(drawAll, 150); });
 })();
 </script>

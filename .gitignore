@@ -21,3 +21,9 @@ pulse_*.json
 *.db
 pulse_*_dashboard.html
 runs/
+.vercel
+.env*
+!.env.example
+
+# Local app job logs
+.job_*.log

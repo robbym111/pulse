@@ -38,7 +38,7 @@ footprint                      -> per-platform share, mood, over-indexed themes 
 export                         -> pulse_*.json per run + append to pulse_history.db
 history.py                     -> CLI over pulse_history.db (trend / compare / sql)
 dashboard                      -> pulse_*_dashboard.html, self-contained, from the run JSON
-app.py                         -> localhost search page: start runs, live progress, library
+app.py                         -> localhost:8000 search page: queued runs, live progress, library
 output.py                      -> terminal summary + CSV
 combined_report.py             -> unified .md brief
 ```
@@ -144,6 +144,40 @@ text is embedded as JSON and only ever inserted with textContent. Colors are
 tokens on :root with light/dark variants (palette validated for CVD).
 Strategist reads sometimes return bullets as objects rather than strings;
 both the dashboard (`txt`) and the Markdown sections flatten them.
+
+- **Time buckets (reception view):** the client buckets items by their own
+  `created_utc` into discrete, non-overlapping windows — This week (0–7d),
+  1–2 weeks ago (7–14d), 2–4 weeks ago (14–30d), and All · 30 days — so recent
+  talk is never conflated with old. Default is This week. The whole dashboard
+  (KPIs, charts, quotes, "Rising") scopes to the selected window. Because
+  bucketing is per-item, stale evergreen comments (e.g. old YouTube catalog
+  replies) fall outside the windows on their own — run a ~30-day pulse so the
+  older buckets have content.
+- **"What people are saying"** is the hero: a quote wall sorted by engagement,
+  with a mood sub-filter (All / Loving it / Critical / Mixed) and a recency
+  stamp per quote. **"Rising right now"** indexes each window's themes against
+  the rest of the month, so new-this-week topics (a surprise song, a new video,
+  ticket chatter) surface instead of hiding under catalog volume.
+
+## App (local web UI)
+
+`app.py` is the local front end: `python3 app.py`, then open
+http://127.0.0.1:8000. Search any artist, song, album or tour; pick a window
+(24h / 3d / 7d / 30d, default 30d so every dashboard time bucket has content),
+depth (quick / standard / deep) and platforms (TikTok off by default). It
+shells out to `combined_report.py` with `-u` for live progress, then links the
+dashboard. A Library lists past runs (pulse_history.db + dashboards on disk),
+filterable by any field.
+
+- Binds to 127.0.0.1 only. Keeps the API keys, the X/TikTok sessions and the
+  residential IP where they already work (a datacenter IP makes X/TikTok
+  scraping worse).
+- Stdlib only. Runs are queued and one worker runs **one pulse at a time**,
+  so searches don't fight Reddit's rate limit or the single X session.
+- The query is passed as an argv element, never through a shell; cross-origin
+  POSTs are refused; `/d/<file>` serves only `pulse_*_dashboard.html`. Runs
+  get their own process session, so stopping the app doesn't kill one in
+  progress. Run logs are in `runs/` (gitignored). Jobs live in memory.
 
 ## Conventions
 

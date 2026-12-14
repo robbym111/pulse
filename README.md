@@ -151,11 +151,12 @@ your fetch limits, not total platform size.
 python3 app.py
 ```
 
-Then open **http://localhost:8765**. Type any artist, song, album or tour,
-pick a time window (24h / 3d / 7d / 30d), depth (quick ~5 min, standard
-~20, deep 45+) and platforms, and click **Run pulse**. You'll see live
-progress, then an **Open dashboard** button. The **Library** lists every run
-you've done, filterable by artist, date or platform.
+Then open **http://127.0.0.1:8000**. Type any artist, song, album or tour,
+pick a time window (24h / 3d / 7d / 30d; 30 days fills every time bucket on
+the dashboard), depth (quick ~5 min, standard ~20, deep 45+) and platforms,
+and click **Run pulse**. You'll see live progress, then an **Open dashboard**
+button. Several searches queue up and run one at a time. The **Library**
+lists every run you've done, filterable by artist, date or platform.
 
 It only runs on your computer (localhost). Runs keep going if you close the
 page or stop the app; their logs are in `runs/`.

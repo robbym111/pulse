@@ -1,7 +1,7 @@
 """
 app.py — a local search page for pulse.
 
-    python3 app.py            # then open http://localhost:8765
+    python3 app.py            # then open http://127.0.0.1:8000
 
 Type any artist, song, album or tour (Google-style, quotes for exact phrases),
 pick a time window, depth and platforms, and it runs combined_report.py in the
@@ -9,10 +9,15 @@ background, shows live progress, and opens the finished dashboard. The landing
 page also lists every earlier run (from pulse_history.db plus any dashboards in
 this folder), searchable by query, date or platform.
 
-Stdlib only. It binds to 127.0.0.1, so only this computer can open it, and the
-query goes to combined_report.py as a plain argument, never through a shell.
-Runs write to this folder exactly as when you run combined_report.py by hand;
-their logs go to runs/.
+Runs are queued and go one at a time, so parallel searches don't fight over
+Reddit's rate limit or the single X session. The default window is 30 days so
+every time bucket on the dashboard (this week / 1-2 wk / 2-4 wk) has content.
+
+Stdlib only. It binds to 127.0.0.1, so only this computer can open it (and your
+keys, X/TikTok sessions and residential IP stay where scraping works). The query
+goes to combined_report.py as a plain argument, never through a shell. Runs
+write to this folder exactly as when you run combined_report.py by hand; their
+logs go to runs/.
 """
 
 import argparse
@@ -20,6 +25,7 @@ import glob
 import html
 import json
 import os
+import queue
 import re
 import sqlite3
 import subprocess
@@ -49,8 +55,9 @@ PLATFORMS = [("reddit", "Reddit"), ("youtube", "YouTube"), ("twitter", "X"),
              ("tiktok", "TikTok"), ("editorial", "Music press")]
 DEFAULT_SUBS = "indieheads,popheads,LetsTalkMusic,indie_rock,Music"
 
-RUNS = {}            # run id -> dict(proc, query, log, started, ...)
+RUNS = {}            # run id -> dict(cmd, proc, query, log, queued, started, ...)
 LOCK = threading.Lock()
+WORK = queue.Queue()  # one worker drains it, so pulses run one at a time
 
 
 # --------------------------------------------------------------------------
@@ -61,7 +68,7 @@ def start_run(form):
     query = (form.get("q") or "").strip()[:200]
     if not query:
         raise ValueError("Type an artist, song, album or tour.")
-    since, time_filter = WINDOWS.get(form.get("window"), WINDOWS["7d"])
+    since, time_filter = WINDOWS.get(form.get("window"), WINDOWS["30d"])
     depth = form.get("depth") if form.get("depth") in DEPTHS else "standard"
     chosen = {p for p, _ in PLATFORMS if form.get("p_" + p)}
     if not chosen:
@@ -74,17 +81,36 @@ def start_run(form):
 
     os.makedirs(RUN_DIR, exist_ok=True)
     rid = uuid.uuid4().hex[:10]
-    log_path = os.path.join(RUN_DIR, f"{rid}.log")
-    log = open(log_path, "w", encoding="utf-8")
-    # Own session, so stopping the app (Ctrl+C) doesn't kill runs in progress;
-    # they finish and show up in the library next time.
-    proc = subprocess.Popen(cmd, cwd=HERE, stdout=log, stderr=subprocess.STDOUT,
-                            start_new_session=True)
     with LOCK:
-        RUNS[rid] = {"proc": proc, "query": query, "log": log_path, "started": time.time(),
-                     "window": form.get("window") or "7d", "depth": depth,
-                     "platforms": [label for p, label in PLATFORMS if p in chosen], "fh": log}
+        RUNS[rid] = {"cmd": cmd, "proc": None, "query": query,
+                     "log": os.path.join(RUN_DIR, f"{rid}.log"), "queued": time.time(),
+                     "started": None, "window": form.get("window") or "30d", "depth": depth,
+                     "platforms": [label for p, label in PLATFORMS if p in chosen]}
+    WORK.put(rid)
     return rid
+
+
+def _worker():
+    while True:
+        rid = WORK.get()
+        with LOCK:
+            r = RUNS[rid]
+        try:
+            with open(r["log"], "w", encoding="utf-8") as log:
+                # Own session, so stopping the app (Ctrl+C) doesn't kill the run
+                # in progress; it finishes and shows up in the library.
+                proc = subprocess.Popen(r["cmd"], cwd=HERE, stdout=log,
+                                        stderr=subprocess.STDOUT, start_new_session=True)
+                with LOCK:
+                    r["proc"], r["started"] = proc, time.time()
+                proc.wait()
+        except Exception as e:  # never let the worker die
+            with open(r["log"], "a", encoding="utf-8") as log:
+                log.write(f"\n(app could not run this pulse: {e})\n")
+            with LOCK:
+                r["error"] = True
+        finally:
+            WORK.task_done()
 
 
 def _tail(path, n=14):
@@ -101,7 +127,13 @@ def run_status(rid):
         r = RUNS.get(rid)
     if not r:
         return None
-    code = r["proc"].poll()
+    if r["proc"] is None and not r.get("error"):
+        ahead = sum(1 for x in RUNS.values() if x["proc"] is None and x["queued"] < r["queued"]
+                    and not x.get("error"))
+        return {"id": rid, "query": r["query"], "state": "queued", "ahead": ahead,
+                "elapsed": int(time.time() - r["queued"]), "dashboard": None,
+                "platforms": r["platforms"], "window": r["window"], "depth": r["depth"], "log": []}
+    code = r["proc"].poll() if r["proc"] else 1
     dash = None
     try:
         with open(r["log"], encoding="utf-8", errors="replace") as f:
@@ -109,11 +141,9 @@ def run_status(rid):
             dash = os.path.basename(m.group(1)) if m else None
     except OSError:
         pass
-    if code is not None:
-        r["fh"].close()
     state = "running" if code is None else ("done" if dash else "failed")
     return {"id": rid, "query": r["query"], "state": state,
-            "elapsed": int(time.time() - r["started"]), "dashboard": dash,
+            "elapsed": int(time.time() - (r["started"] or r["queued"])), "dashboard": dash,
             "platforms": r["platforms"], "window": r["window"], "depth": r["depth"],
             "log": _tail(r["log"])}
 
@@ -184,7 +214,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 ids = list(RUNS)
             return self._send(200, json.dumps([s for s in map(run_status, ids)
-                                              if s and s["state"] == "running"]), "application/json")
+                                              if s and s["state"] in ("running", "queued")]),
+                              "application/json")
         m = re.fullmatch(r"/d/(pulse_[\w\-]+_dashboard\.html)", u.path)
         if m and os.path.exists(os.path.join(HERE, m.group(1))):
             with open(os.path.join(HERE, m.group(1)), "rb") as f:
@@ -209,7 +240,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def page():
     opts = "".join(
-        f'<label class="pchip"><input type="checkbox" name="p_{p}" checked> {html.escape(l)}</label>'
+        f'<label class="pchip"><input type="checkbox" name="p_{p}"{"" if p == "tiktok" else " checked"}> '
+        f'{html.escape(l)}</label>'
         for p, l in PLATFORMS)
     return PAGE.replace("__PLATFORMS__", opts).replace("__SUBS__", html.escape(DEFAULT_SUBS))
 
@@ -319,7 +351,7 @@ a.item .row { display: flex; gap: 10px; color: var(--muted); font-size: 13px; fl
     <div class="opts">
       <label class="opt">Window
         <select name="window"><option value="24h">Last 24 hours</option><option value="3d">Last 3 days</option>
-          <option value="7d" selected>Last 7 days</option><option value="30d">Last 30 days</option></select></label>
+          <option value="7d">Last 7 days</option><option value="30d" selected>Last 30 days</option></select></label>
       <label class="opt">Depth
         <select name="depth"><option value="quick">Quick · ~5 min</option>
           <option value="standard" selected>Standard · ~20 min</option><option value="deep">Deep · 45+ min</option></select></label>
@@ -333,7 +365,7 @@ a.item .row { display: flex; gap: 10px; color: var(--muted); font-size: 13px; fl
 
   <section id="activeSec" hidden>
     <h2>This session's runs</h2>
-    <p class="note">You can close this page; runs keep going and land in the library. Stopping the app doesn't stop them either.</p>
+    <p class="note">Runs go one at a time, in order. You can close this page; they keep going and land in the library.</p>
     <div id="active"></div>
   </section>
 
@@ -390,7 +422,8 @@ a.item .row { display: flex; gap: 10px; color: var(--muted); font-size: 13px; fl
     try { const r = await fetch("/api/run/" + id); st = await r.json(); } catch (e) { setTimeout(() => poll(id), 4000); return; }
     if (!st) return;
     const head = el("div", { class: "head" },
-      el("div", {}, st.state === "running" ? el("span", { class: "pulse", "aria-hidden": "true" }) : null, el("span", { class: "q" }, st.query)),
+      el("div", {}, st.state === "running" ? el("span", { class: "pulse", "aria-hidden": "true" }) : null, el("span", { class: "q" }, st.query),
+        st.state === "queued" ? el("span", { class: "meta", style: "margin-left:10px" }, st.ahead ? `queued · ${st.ahead} ahead` : "up next") : null),
       el("div", { class: "meta" }, `${st.platforms.join(", ")} · ${st.window} · ${st.depth} · ${mins(st.elapsed)}`));
     const kids = [head];
     if (st.state === "done") {
@@ -399,9 +432,9 @@ a.item .row { display: flex; gap: 10px; color: var(--muted); font-size: 13px; fl
     } else if (st.state === "failed") {
       kids.push(el("div", { class: "failed" }, "This run stopped without a dashboard. The last lines of its log:"));
     }
-    if (st.state !== "done") kids.push(el("pre", { class: "log" }, st.log.join("\n") || "Starting…"));
+    if (st.state === "running" || st.state === "failed") kids.push(el("pre", { class: "log" }, st.log.join("\n") || "Starting…"));
     card.replaceChildren(...kids);
-    if (st.state === "running") setTimeout(() => poll(id), 3000);
+    if (st.state === "running" || st.state === "queued") setTimeout(() => poll(id), 3000);
   }
 
   // ---- library
@@ -437,10 +470,11 @@ a.item .row { display: flex; gap: 10px; color: var(--muted); font-size: 13px; fl
 
 def main():
     p = argparse.ArgumentParser(description="Local search page for pulse.")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--port", type=int, default=8000)
     args = p.parse_args()
+    threading.Thread(target=_worker, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"\n  Pulse search is running: http://localhost:{args.port}\n  (Ctrl+C to stop)\n")
+    print(f"\n  reddit-pulse  →  http://127.0.0.1:{args.port}   (Ctrl-C to stop)\n")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
