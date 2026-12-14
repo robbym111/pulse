@@ -38,6 +38,7 @@ footprint                      -> per-platform share, mood, over-indexed themes 
 export                         -> pulse_*.json per run + append to pulse_history.db
 history.py                     -> CLI over pulse_history.db (trend / compare / sql)
 dashboard                      -> pulse_*_dashboard.html, self-contained, from the run JSON
+app.py                         -> localhost search page: start runs, live progress, library
 output.py                      -> terminal summary + CSV
 combined_report.py             -> unified .md brief
 ```

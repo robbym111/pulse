@@ -20,3 +20,4 @@ pulse_affinity_*.md
 pulse_*.json
 *.db
 pulse_*_dashboard.html
+runs/

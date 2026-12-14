@@ -145,6 +145,21 @@ the whole pulse). A strategist read adds a concrete play per platform and
 gaps to act on (e.g. lots of volume on X but a sour mood). Shares reflect
 your fetch limits, not total platform size.
 
+### Search page (easiest way to run it)
+
+```bash
+python3 app.py
+```
+
+Then open **http://localhost:8765**. Type any artist, song, album or tour,
+pick a time window (24h / 3d / 7d / 30d), depth (quick ~5 min, standard
+~20, deep 45+) and platforms, and click **Run pulse**. You'll see live
+progress, then an **Open dashboard** button. The **Library** lists every run
+you've done, filterable by artist, date or platform.
+
+It only runs on your computer (localhost). Runs keep going if you close the
+page or stop the app; their logs are in `runs/`.
+
 ### Dashboard
 
 Every run also writes **`pulse_<query>_<stamp>_dashboard.html`**. Double-click
